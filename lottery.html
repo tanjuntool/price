@@ -35,7 +35,7 @@
 <section class="card"><div class="section-title"><h2>門市交易推送</h2><button id="push-refresh" class="outline small" type="button">更新狀態</button></div><p>推送只在活動期間開啟。換新或停用後，該店舊金鑰立即失效；重新啟用請換新金鑰。</p><div id="push-key-statuses"></div><div class="field"><label for="push-store">門市</label><select id="push-store"><option>田中</option><option>溪湖</option><option>彰化</option><option>烏日</option><option>豐原</option></select></div><div class="row"><button id="push-rotate" type="button">換新並啟用金鑰</button><button id="push-disable" class="danger" type="button">停用此店金鑰</button></div><p id="push-status" class="hint" role="status" aria-live="polite"></p><div id="push-new-key-panel" hidden><label id="push-new-key-label" for="push-new-key">新推送金鑰</label><input id="push-new-key" readonly autocomplete="off" spellcheck="false" autocapitalize="off"><p class="hint">請交由安裝人員放入該店受限的本機金鑰檔；不要放入程式碼、repo 或公開文件。離開主管模式後即清除畫面。</p><button id="push-clear-key" class="outline small" type="button">已妥善保存，清除畫面</button></div></section></div></section></main>
 <footer>天掌五金｜年終感謝<br>版本 2026-11-28 v6</footer>
 <dialog id="action-dialog"><form id="action-form" autocomplete="off"><h2 id="dialog-title"></h2><p id="dialog-description"></p><div id="redeem-fields"><div class="field"><label for="redeem-invoice">購買獎品的發票號碼</label><input id="redeem-invoice" autocomplete="off" autocapitalize="characters" maxlength="12" placeholder="AB12345678"></div></div><div id="reason-field" class="field" hidden><label for="action-reason">原因</label><input id="action-reason" autocomplete="off" maxlength="200"></div><div id="dialog-error" class="notice error" role="alert" hidden></div><div class="row"><button id="dialog-cancel" class="secondary" type="button">取消</button><button id="dialog-confirm" type="submit">確認</button></div></form></dialog>
-<script id="invoice-qr-parser">
+<dialog id="redeem-dialog" style="max-width:420px;width:94vw;text-align:center"><h2>兌換獎品</h2><p class="hint">請收銀機掃描此 QR，自動帶出商品與抽中價；結帳後系統自動完成兌換（約 5～10 分鐘）。</p><div id="redeem-qr" style="display:flex;justify-content:center;margin:10px 0;min-height:220px"></div><p id="redeem-code" style="font-family:monospace;font-size:1.15rem;letter-spacing:2px;margin:4px 0"></p><p id="redeem-name" style="font-weight:700;margin:6px 0"></p><p id="redeem-price" style="font-size:2rem;font-weight:800;color:#a3262e;margin:4px 0"></p><div id="redeem-state" class="notice" role="status"></div><div class="row"><button id="redeem-close" class="secondary" type="button">關閉</button></div></dialog><script id="invoice-qr-parser">
 (function(root){
 'use strict';
 function normalizeInvoiceNo(value){
@@ -118,7 +118,7 @@ function renderInvoice(){
   if(draw.discount)card.append(node('div',draw.discount+'　'+money(draw.price),'price'));
   if(draw.status==='待兌換'){
    const actions=node('div',undefined,'row'),redeem=node('button','兌換'),abandon=node('button','放棄','secondary');redeem.type=abandon.type='button';
-   redeem.addEventListener('click',()=>openAction('redeem',draw));abandon.addEventListener('click',()=>openAction('abandon',draw));actions.append(redeem,abandon);card.append(actions,node('p','請於當日營業結束前完成兌換。','hint'));
+   redeem.addEventListener('click',()=>draw.redeemCode?openRedeemQR(draw):openAction('redeem',draw));abandon.addEventListener('click',()=>openAction('abandon',draw));actions.append(redeem,abandon);card.append(actions,node('p','請於當日營業結束前完成兌換。','hint'));
   }else if(draw.redeemInvoice)card.append(node('p','兌換發票：'+draw.redeemInvoice,'hint'));
   container.append(card);
  });
@@ -126,6 +126,22 @@ function renderInvoice(){
 }
 function invoiceReference(invoice){return invoice.recordId?{recordId:invoice.recordId}:{invoiceNo:invoice.invoiceNo};}
 async function refreshInvoice(){if(state.invoice)applyInvoice(await api('resume',invoiceReference(state.invoice)));}
+// v6.1 兌換 QR：收銀機外掛掃描後自動帶出商品與抽中價；結帳後由 ERP 比對自動完成兌換。
+let redeemTimer=null,redeemDraw=null,qrLoader=null;
+function loadQrEncoder(){if(typeof window.qrcode==='function')return Promise.resolve();if(qrLoader)return qrLoader;qrLoader=new Promise((ok,fail)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';s.crossOrigin='anonymous';s.referrerPolicy='no-referrer';s.onload=()=>ok();s.onerror=()=>{qrLoader=null;fail(new Error('QR 圖片元件未載入，請檢查網路後再按一次兌換。'));};document.head.append(s);});return qrLoader;}
+function stopRedeemPoll(){if(redeemTimer){clearInterval(redeemTimer);redeemTimer=null;}}
+function setRedeemState(message,kind){const el=$('redeem-state');el.textContent=message;el.className='notice'+(kind?' '+kind:'');}
+async function openRedeemQR(draw){
+ redeemDraw=draw;stopRedeemPoll();
+ text('redeem-code',draw.redeemCode);text('redeem-name',draw.prizeName);text('redeem-price','NT$'+Number(draw.price).toLocaleString('en-US'));
+ const box=$('redeem-qr');box.textContent='';setRedeemState('等待收銀機掃描與結帳…','');
+ $('redeem-dialog').showModal();
+ try{await loadQrEncoder();const q=window.qrcode(0,'M');q.addData(draw.redeemCode);q.make();const img=new Image();img.alt='兌換 QR '+draw.redeemCode;img.src=q.createDataURL(8,4);img.style.width='240px';img.style.height='240px';img.style.imageRendering='pixelated';box.append(img);}
+ catch(error){setRedeemState(error.message,'error');return;}
+ redeemTimer=setInterval(async()=>{try{await refreshInvoice();const current=state.draws.find(x=>x.id===redeemDraw.id);if(current&&current.status!=='待兌換'){stopRedeemPoll();setRedeemState(current.status==='已兌換'?'已完成兌換（兌換發票 '+(current.redeemInvoice||'')+'）':'此獎項狀態：'+current.status,current.status==='已兌換'?'success':'error');}}catch(ignore){}},10000);
+}
+$('redeem-close').addEventListener('click',()=>{stopRedeemPoll();$('redeem-dialog').close();});
+$('redeem-dialog').addEventListener('close',stopRedeemPoll);
 function resetLookup(){state.lookup=null;state.lookupInvoice='';state.lookupPayload=null;state.photoId='';$('invoice-photo').value='';text('photo-status','');text('register-invoice','查詢發票與抽數');show('lookup-status',false);show('photo-panel',false);show('retry-lookup',false);}
 function setLookupStatus(message){text('lookup-status',message);show('lookup-status');}
 async function loginStore(){
